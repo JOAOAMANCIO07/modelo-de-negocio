@@ -88,23 +88,22 @@
 
     <script>
         const totalSlides = 62;
-        const esperaMs = 2000;
+        const esperaAudioMs = 2500; // 2 a 3 segundos apos o slide aparecer
         const slidesMudos = new Set([1, 2, 3]);
-        const slidesIndiceComTextoImediato = new Set([1, 2, 3]);
+        const bgmVolumeNormal = 0.28;
+        const bgmVolumeDuranteFala = 0.0;
 
         let currentSlide = 1;
         let renderToken = 0;
-        let activeTimeouts = [];
-        let activeAnimFrames = new Set();
+        let audioTimer = null;
         let audioLiberado = false;
         let mudoGlobal = false;
         let bgmAtivo = false;
 
-        // Pilha persistente por slide: so limpa na troca de slide
+        // Guarda a imagem solida do slide atual; nunca e apagada ate mudar de slide
         const slideEstado = {
             slideNum: 0,
-            bgImg: null,
-            camadasReveladas: [] // { img, alpha }
+            img: null
         };
 
         const canvas = document.getElementById('slideCanvas');
@@ -173,84 +172,103 @@
             61: 'audios/slide_61.mp3'
         };
 
-        const slideTextos = {
-            1:  ['slides/slide_01_txt_1.png'],
-            2:  ['slides/slide_02_txt_1.png'],
-            3:  ['slides/slide_03_txt_1.png'],
-            4:  ['slides/slide_04_txt_1.png', 'slides/slide_04_txt_2.png'],
-            6:  ['slides/slide_06_txt_1.png'],
-            7:  ['slides/slide_07_txt_1.png'],
-            8:  ['slides/slide_08_txt_1.png', 'slides/slide_08_txt_2.png'],
-            9:  ['slides/slide_09_txt_1.png', 'slides/slide_09_txt_2.png'],
-            10: ['slides/slide_10_txt_1.png'],
-            11: ['slides/slide_11_txt_1.png'],
-            12: ['slides/slide_12_txt_1.png', 'slides/slide_12_txt_2.png'],
-            13: ['slides/slide_13_txt_1.png'],
-            14: ['slides/slide_14_txt_1.png'],
-            15: ['slides/slide_15_txt_1.png'],
-            16: ['slides/slide_16_txt_1.png'],
-            17: ['slides/slide_17_txt_1.png', 'slides/slide_17_txt_2.png'],
-            18: ['slides/slide_18_txt_1.png', 'slides/slide_18_txt_2.png'],
-            19: ['slides/slide_19_txt_1.png', 'slides/slide_19_txt_2.png'],
-            20: ['slides/slide_20_txt_1.png'],
-            21: ['slides/slide_21_txt_1.png', 'slides/slide_21_txt_2.png'],
-            22: ['slides/slide_22_txt_1.png'],
-            31: ['slides/slide_31_txt_1.png'],
-            45: ['slides/slide_45_txt_1.png'],
-            55: ['slides/slide_55_txt_1.png', 'slides/slide_55_txt_2.png'],
-            56: ['slides/slide_56_txt_1.png'],
-            57: ['slides/slide_57_txt_1.png'],
-            58: ['slides/slide_58_txt_1.png', 'slides/slide_58_txt_2.png', 'slides/slide_58_txt_3.png'],
-            59: ['slides/slide_59_txt_1.png', 'slides/slide_59_txt_2.png'],
-            60: ['slides/slide_60_txt_1.png'],
-            61: ['slides/slide_61_txt_1.png', 'slides/slide_61_txt_2.png']
+        // Posicoes de referencia do fundo musical (AUDIO.mp3) por faixa de slides
+        const bgmPosicoes = {
+            inicio: 0,
+            bloco1: 42,
+            bloco2: 118,
+            encerramento: 205
         };
+
+        function obterPosicaoBGM(slideNum){
+            if(slideNum <= 3) return bgmPosicoes.inicio;
+            if(slideNum <= 22) return bgmPosicoes.bloco1;
+            if(slideNum <= 54) return bgmPosicoes.bloco2;
+            return bgmPosicoes.encerramento;
+        }
 
         function logErr(m){errLog.style.display='block';errLog.textContent=m;}
         function clrErr(){errLog.style.display='none';errLog.textContent='';}
 
-        function limparTimersEAnimacoes(){
-            activeTimeouts.forEach(t=>clearTimeout(t));
-            activeTimeouts=[];
-            activeAnimFrames.forEach(id=>cancelAnimationFrame(id));
-            activeAnimFrames.clear();
+        function limparTimerAudio(){
+            if(audioTimer){
+                clearTimeout(audioTimer);
+                audioTimer = null;
+            }
         }
 
-        function silenciar(){
-            narration.onended=null;narration.onerror=null;
-            narration.pause();narration.currentTime=0;
-            bgm.pause();bgmAtivo=false;
+        function silenciarTudo(){
+            limparTimerAudio();
+            narration.onended = null;
+            narration.onerror = null;
+            narration.pause();
+            narration.currentTime = 0;
+            bgm.pause();
+            bgmAtivo = false;
         }
 
-        function bgmOn(){
-            if(mudoGlobal||slidesMudos.has(currentSlide)){silenciar();return;}
-            narration.onended=null;narration.onerror=null;
-            narration.pause();narration.currentTime=0;
+        function iniciarOuRetomarBGM(slideNum, volumeAlvo){
+            if(mudoGlobal){silenciarTudo();return;}
+            const duracao = bgm.duration;
+            const posDesejada = obterPosicaoBGM(slideNum);
+            if(Number.isFinite(duracao) && duracao > 0 && Math.abs(bgm.currentTime - posDesejada) > 25){
+                try{bgm.currentTime = Math.min(posDesejada, Math.max(0, duracao - 1));}catch(e){}
+            }
+            bgm.volume = volumeAlvo;
             if(!bgmAtivo || bgm.paused){
                 try{
-                    const p=bgm.play();
-                    bgmAtivo=true;
-                    if(p&&p.catch)p.catch(()=>{bgmAtivo=false;});
+                    const p = bgm.play();
+                    bgmAtivo = true;
+                    if(p && p.catch)p.catch(()=>{bgmAtivo=false;});
                 }catch(e){bgmAtivo=false;}
             }
         }
 
-        function narOn(src){
-            if(mudoGlobal||slidesMudos.has(currentSlide)){silenciar();return;}
-            bgm.pause();bgmAtivo=false;
-            narration.onended=null;narration.onerror=null;
-            if(narration.getAttribute('data-src')!==src || narration.ended || narration.paused){
-                narration.pause();narration.currentTime=0;
-                narration.setAttribute('data-src',src);
-                narration.src=src;
-                narration.onerror=()=>{logErr('AUDIO AUSENTE: '+src);bgmOn();};
-                narration.load();
+        function tocarNarracaoCompleta(src, token, slideNum){
+            if(mudoGlobal || slidesMudos.has(slideNum)){
+                iniciarOuRetomarBGM(slideNum, bgmVolumeNormal);
+                return;
             }
-            try{const p=narration.play();if(p&&p.catch)p.catch(()=>{});}catch(e){}
+
+            // Abaixa ou pausa o BGM durante a fala para nao competir com a narracao
+            bgm.volume = bgmVolumeDuranteFala;
+            bgm.pause();
+            bgmAtivo = false;
+
+            narration.onended = null;
+            narration.onerror = null;
+            narration.pause();
+            narration.currentTime = 0;
+            narration.setAttribute('data-src', src);
+            narration.src = src;
+
+            narration.onended = ()=>{
+                if(token !== renderToken || currentSlide !== slideNum)return;
+                iniciarOuRetomarBGM(slideNum, bgmVolumeNormal);
+            };
+
+            narration.onerror = ()=>{
+                if(token !== renderToken || currentSlide !== slideNum)return;
+                logErr('AUDIO AUSENTE: ' + src);
+                iniciarOuRetomarBGM(slideNum, bgmVolumeNormal);
+            };
+
+            narration.load();
+            try{
+                const p = narration.play();
+                if(p && p.catch)p.catch(()=>{});
+            }catch(e){}
         }
 
-        function alternarMudoGlobal(){mudoGlobal=!mudoGlobal;if(mudoGlobal)silenciar();else renderizarSlide();}
-        function obterFundoSlide(n){return 'slides/slide_'+String(n).padStart(2,'0')+'_bg.png';}
+        function alternarMudoGlobal(){
+            mudoGlobal = !mudoGlobal;
+            if(mudoGlobal)silenciarTudo();
+            else renderizarSlide();
+        }
+
+        function obterImagemSlide(n){
+            return 'slides/slide_' + String(n).padStart(2,'0') + '.png';
+        }
 
         function carregarImagem(src, onErro){
             if(imgCache.has(src)){
@@ -275,13 +293,12 @@
         function aquecerVizinhas(n){
             [n-1, n+1].forEach(idx=>{
                 if(idx>=1 && idx<=totalSlides){
-                    carregarImagem(obterFundoSlide(idx)).catch(()=>{});
-                    (slideTextos[idx]||[]).forEach(src=>carregarImagem(src).catch(()=>{}));
+                    carregarImagem(obterImagemSlide(idx)).catch(()=>{});
                 }
             });
         }
 
-        function desenharContain(im, alpha){
+        function desenharSlidePersistente(im){
             const cw = canvas.width, ch = canvas.height;
             const iw = im.naturalWidth || cw, ih = im.naturalHeight || ch;
             const scale = Math.min(cw / iw, ch / ih);
@@ -289,118 +306,68 @@
             const dx = (cw - dw) / 2, dy = (ch - dh) / 2;
 
             ctx.save();
-            ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+            ctx.globalAlpha = 1;
             ctx.globalCompositeOperation = 'source-over';
+            ctx.fillStyle = '#050811';
+            ctx.fillRect(0, 0, cw, ch);
             ctx.drawImage(im, dx, dy, dw, dh);
             ctx.restore();
         }
 
-        function redesenharPilhaPersistente(){
-            ctx.fillStyle = '#050811';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-            if(slideEstado.bgImg){
-                desenharContain(slideEstado.bgImg, 1);
-            }
-            for(let i = 0; i < slideEstado.camadasReveladas.length; i++){
-                const c = slideEstado.camadasReveladas[i];
-                desenharContain(c.img, c.alpha);
-            }
-        }
-
-        function revelarCamadaDefinitiva(src, token, duracaoMs){
-            carregarImagem(src, ()=>logErr('CAMADA AUSENTE: '+src))
-                .then(im=>{
-                    if(token !== renderToken || slideEstado.slideNum !== currentSlide)return;
-
-                    const camada = { img: im, alpha: 0 };
-                    slideEstado.camadasReveladas.push(camada);
-
-                    const inicio = performance.now();
-                    let rafId = 0;
-
-                    function passo(agora){
-                        activeAnimFrames.delete(rafId);
-                        if(token !== renderToken || slideEstado.slideNum !== currentSlide)return;
-
-                        const t = Math.min(1, (agora - inicio) / duracaoMs);
-                        camada.alpha = 1 - Math.pow(1 - t, 3);
-                        redesenharPilhaPersistente();
-
-                        if(t < 1){
-                            rafId = requestAnimationFrame(passo);
-                            activeAnimFrames.add(rafId);
-                        }else{
-                            camada.alpha = 1;
-                            redesenharPilhaPersistente();
-                        }
-                    }
-
-                    rafId = requestAnimationFrame(passo);
-                    activeAnimFrames.add(rafId);
-                })
-                .catch(()=>{});
-        }
-
         function renderHotspots(n){
-            hotspotLayer.innerHTML='';
-            (indexLinks[n]||[]).forEach(l=>{
-                const d=document.createElement('div');
-                d.className='hotspot';
-                d.style.top=l.top;d.style.left=l.left;d.style.width=l.width;d.style.height=l.height;
-                d.onclick=e=>{e.stopPropagation();irParaSlide(l.target);};
+            hotspotLayer.innerHTML = '';
+            (indexLinks[n] || []).forEach(l=>{
+                const d = document.createElement('div');
+                d.className = 'hotspot';
+                d.style.top = l.top;
+                d.style.left = l.left;
+                d.style.width = l.width;
+                d.style.height = l.height;
+                d.onclick = e=>{e.stopPropagation();irParaSlide(l.target);};
                 hotspotLayer.appendChild(d);
             });
         }
 
         function renderizarSlide(){
             const token = ++renderToken;
-            limparTimersEAnimacoes();
+            const slideAlvo = currentSlide;
+            limparTimerAudio();
             clrErr();
-            hotspotLayer.innerHTML='';
+            renderHotspots(slideAlvo);
 
-            slideEstado.slideNum = currentSlide;
-            slideEstado.bgImg = null;
-            slideEstado.camadasReveladas = [];
+            counterElement.textContent = slideAlvo + ' / ' + totalSlides;
+            btnAvancar.style.display = slideAlvo === totalSlides ? 'none' : 'block';
 
-            counterElement.textContent = currentSlide + ' / ' + totalSlides;
-            btnAvancar.style.display = currentSlide === totalSlides ? 'none' : 'block';
-            renderHotspots(currentSlide);
+            const srcImg = obterImagemSlide(slideAlvo);
+            aquecerVizinhas(slideAlvo);
 
-            const bg = obterFundoSlide(currentSlide);
-            const camadas = slideTextos[currentSlide] || [];
-            camadas.forEach(src=>carregarImagem(src).catch(()=>{}));
-            aquecerVizinhas(currentSlide);
+            // Se ja temos a imagem anterior desenhada, mantem ate a nova carregar sem piscar em branco
+            if(!slideEstado.img){
+                ctx.fillStyle = '#050811';
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+            }
 
-            ctx.fillStyle = '#050811';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-            carregarImagem(bg, ()=>logErr('IMAGEM AUSENTE: '+bg))
+            carregarImagem(srcImg, ()=>logErr('IMAGEM AUSENTE: ' + srcImg))
                 .then(im=>{
-                    if(token !== renderToken || slideEstado.slideNum !== currentSlide)return;
-                    slideEstado.bgImg = im;
-                    redesenharPilhaPersistente();
+                    if(token !== renderToken || currentSlide !== slideAlvo)return;
+                    slideEstado.slideNum = slideAlvo;
+                    slideEstado.img = im;
+                    desenharSlidePersistente(im);
 
-                    if(slidesMudos.has(currentSlide)){
-                        silenciar();
-                        if(slidesIndiceComTextoImediato.has(currentSlide)){
-                            camadas.forEach(src=>revelarCamadaDefinitiva(src, token, 220));
-                        }
+                    if(mudoGlobal){
+                        silenciarTudo();
                         return;
                     }
 
-                    const srcN = audioMap[currentSlide];
-
-                    activeTimeouts.push(setTimeout(()=>{
-                        if(token !== renderToken || slideEstado.slideNum !== currentSlide)return;
-                        if(srcN)narOn(srcN);else bgmOn();
-                    }, esperaMs));
-
-                    camadas.forEach((src, idx)=>{
-                        activeTimeouts.push(setTimeout(()=>{
-                            if(token !== renderToken || slideEstado.slideNum !== currentSlide)return;
-                            revelarCamadaDefinitiva(src, token, 380);
-                        }, esperaMs * (idx + 1)));
-                    });
+                    const srcNarracao = audioMap[slideAlvo];
+                    audioTimer = setTimeout(()=>{
+                        if(token !== renderToken || currentSlide !== slideAlvo)return;
+                        if(srcNarracao){
+                            tocarNarracaoCompleta(srcNarracao, token, slideAlvo);
+                        }else{
+                            iniciarOuRetomarBGM(slideAlvo, bgmVolumeNormal);
+                        }
+                    }, esperaAudioMs);
                 })
                 .catch(()=>{});
         }
@@ -426,20 +393,20 @@
         function mudarSlide(d){irParaSlide(currentSlide + d);}
         function voltarInicio(){irParaSlide(1);}
 
-        document.getElementById('btnIndice').addEventListener('click',voltarInicio);
-        document.getElementById('btnAnterior').addEventListener('click',()=>mudarSlide(-1));
-        btnAvancar.addEventListener('click',()=>mudarSlide(1));
+        document.getElementById('btnIndice').addEventListener('click', voltarInicio);
+        document.getElementById('btnAnterior').addEventListener('click', ()=>mudarSlide(-1));
+        btnAvancar.addEventListener('click', ()=>mudarSlide(1));
 
-        let tx=0,ty=0;
-        swipeArea.addEventListener('touchstart',e=>{const t=e.changedTouches[0];tx=t.screenX;ty=t.screenY;},{passive:true});
-        swipeArea.addEventListener('touchend',e=>{
-            const t=e.changedTouches[0],dx=t.screenX-tx,dy=t.screenY-ty;
+        let tx = 0, ty = 0;
+        swipeArea.addEventListener('touchstart', e=>{const t=e.changedTouches[0];tx=t.screenX;ty=t.screenY;},{passive:true});
+        swipeArea.addEventListener('touchend', e=>{
+            const t=e.changedTouches[0], dx=t.screenX-tx, dy=t.screenY-ty;
             if(Math.abs(dx)>55 && Math.abs(dx)>Math.abs(dy)){
                 if(dx<0)mudarSlide(1);else mudarSlide(-1);
             }
         },{passive:true});
 
-        document.addEventListener('keydown',e=>{
+        document.addEventListener('keydown', e=>{
             if(!audioLiberado)return;
             if(e.key==='ArrowRight'||e.key==='PageDown'||e.key===' ')mudarSlide(1);
             else if(e.key==='ArrowLeft'||e.key==='PageUp')mudarSlide(-1);
@@ -447,7 +414,7 @@
             else if(e.key==='m'||e.key==='M')alternarMudoGlobal();
         });
 
-        window.addEventListener('error',e=>{logErr('ERRO JS: '+(e.message||'falha'));});
+        window.addEventListener('error', e=>{logErr('ERRO JS: ' + (e.message || 'falha'));});
     </script>
 </body>
 </html>
